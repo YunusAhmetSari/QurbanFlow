@@ -13,7 +13,7 @@ damit Sonderzeichen wie _ * ` die Formatierung nicht zerstören.
 import asyncio
 import logging
 
-from telegram import Update, ReplyKeyboardMarkup, ReplyKeyboardRemove
+from telegram import Update, ReplyKeyboardRemove
 from telegram.ext import ContextTypes, ConversationHandler, CommandHandler, MessageHandler, filters
 
 from bot import common
@@ -26,13 +26,28 @@ from bot.common import (
     PDF_ENTER_NAME,
     PDF_MORE_NAMES,
     PDF_START_NUMBER,
+    button_pattern,
     esc,
+    inline_keyboard,
     new_error_code,
+    on_button,
+    user_input,
 )
 from config import KURBAN_TYPES, NOTIFY_USER_ID
 from core.pdf_generator import generate_kurban_pdf, get_next_number, save_last_number
 
 logger = logging.getLogger(__name__)
+
+BTN_MORE = "➕ Weiteren Namen hinzufügen"
+BTN_FINISH = "✅ Fertig – PDF erstellen"
+BTN_CREATE = "✅ PDF erstellen"
+BTN_EDIT = "✏️ Eintrag bearbeiten"
+BTN_DELETE = "🗑️ Eintrag löschen"
+BTN_ADD = "➕ Eintrag hinzufügen"
+BTN_ABORT = "❌ Abbrechen"
+BTN_BACK = "↩️ Zurück"
+BTN_KEEP = "📌 Namen beibehalten"
+TYPE_BUTTONS = [[t] for t in KURBAN_TYPES]
 
 
 async def start_pdf_flow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -40,15 +55,13 @@ async def start_pdf_flow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     context.user_data["pdf_entries"] = []
     next_number = get_next_number()
 
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         "📄 *Kurban-Liste erstellen*\n\n"
         f"🔢 Mit welcher *Nummer* soll die Liste beginnen?\n"
         f"Tippe auf *auto* (nächste freie Nummer: {next_number}) "
         f"oder gib eine eigene Zahl ein.",
         parse_mode="Markdown",
-        reply_markup=ReplyKeyboardMarkup(
-            [[f"auto ({next_number})"]], one_time_keyboard=True, resize_keyboard=True
-        ),
+        reply_markup=inline_keyboard([[(f"auto ({next_number})", "auto")]]),
     )
     return PDF_START_NUMBER
 
@@ -60,7 +73,7 @@ def _pdf_start(context: ContextTypes.DEFAULT_TYPE) -> int:
 
 async def pdf_start_number(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Handler: Startnummer wählen ('auto' oder eigene Zahl)."""
-    text = update.message.text.strip().lower()
+    text = user_input(update).lower()
     next_number = get_next_number()
 
     if text.startswith("auto"):
@@ -68,11 +81,9 @@ async def pdf_start_number(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     elif text.isdigit() and int(text) >= 1:
         start = int(text)
     else:
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             f"❌ Bitte tippe auf „auto ({next_number})“ oder gib eine ganze Zahl ab 1 ein.",
-            reply_markup=ReplyKeyboardMarkup(
-                [[f"auto ({next_number})"]], one_time_keyboard=True, resize_keyboard=True
-            ),
+            reply_markup=inline_keyboard([[(f"auto ({next_number})", "auto")]]),
         )
         return PDF_START_NUMBER
 
@@ -84,7 +95,7 @@ async def pdf_start_number(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             f"es kann doppelte Nummern geben.\n\n"
         )
 
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         f"{warning}🔢 Die Liste beginnt mit Nummer <b>{start}</b>.\n\n"
         f"✏️ Gib jetzt den <b>1. Namen</b> ein:",
         parse_mode="HTML",
@@ -95,23 +106,19 @@ async def pdf_start_number(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 async def pdf_enter_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Handler: Namen für PDF-Eintrag eingeben."""
-    name = update.message.text.strip()
+    name = user_input(update)
 
     if not name:
-        await update.message.reply_text("❌ Der Name darf nicht leer sein. Bitte erneut eingeben:")
+        await update.effective_message.reply_text("❌ Der Name darf nicht leer sein. Bitte erneut eingeben:")
         return PDF_ENTER_NAME
 
     context.user_data["pdf_current_name"] = name
     entry_num = len(context.user_data["pdf_entries"]) + 1
 
     # Kurban-Typ Auswahl
-    keyboard = ReplyKeyboardMarkup(
-        [[t] for t in KURBAN_TYPES],
-        one_time_keyboard=True,
-        resize_keyboard=True,
-    )
+    keyboard = inline_keyboard(TYPE_BUTTONS)
 
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         f"👤 Name: <b>{esc(name)}</b>\n\n"
         f"Wähle den <b>Kurban-Typ</b> für Eintrag {entry_num}:",
         parse_mode="HTML",
@@ -122,15 +129,11 @@ async def pdf_enter_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 async def pdf_choose_type(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Handler: Kurban-Typ auswählen."""
-    kurban_type = update.message.text.strip()
+    kurban_type = user_input(update)
 
     if kurban_type not in KURBAN_TYPES:
-        keyboard = ReplyKeyboardMarkup(
-            [[t] for t in KURBAN_TYPES],
-            one_time_keyboard=True,
-            resize_keyboard=True,
-        )
-        await update.message.reply_text(
+        keyboard = inline_keyboard(TYPE_BUTTONS)
+        await update.effective_message.reply_text(
             "❌ Ungültiger Typ. Bitte wähle eine der Optionen:",
             reply_markup=keyboard,
         )
@@ -142,7 +145,7 @@ async def pdf_choose_type(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     entry_count = len(context.user_data["pdf_entries"])
 
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         f"✅ Eintrag {entry_count} gespeichert:\n"
         f"  {_pdf_start(context) + entry_count - 1}. <b>{esc(name.upper())}</b> — {kurban_type}",
         parse_mode="HTML",
@@ -151,19 +154,15 @@ async def pdf_choose_type(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     if entry_count >= 7:
         # Max erreicht → direkt zur Zusammenfassung
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             "📋 Maximum von 7 Einträgen erreicht!",
         )
         return await _show_pdf_summary(update, context)
 
     # Weitere Namen?
-    keyboard = ReplyKeyboardMarkup(
-        [["➕ Weiteren Namen hinzufügen"], ["✅ Fertig – PDF erstellen"]],
-        one_time_keyboard=True,
-        resize_keyboard=True,
-    )
+    keyboard = inline_keyboard([[BTN_MORE], [BTN_FINISH]])
 
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         f"Möchtest du einen weiteren Namen hinzufügen? ({entry_count}/7)",
         reply_markup=keyboard,
     )
@@ -172,11 +171,11 @@ async def pdf_choose_type(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 async def pdf_more_names(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Handler: Weitere Namen oder fertig."""
-    text = update.message.text.strip()
+    text = user_input(update)
 
     if text == "➕ Weiteren Namen hinzufügen":
         entry_count = len(context.user_data["pdf_entries"])
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             f"✏️ Gib den *{entry_count + 1}. Namen* ein:",
             parse_mode="Markdown",
             reply_markup=ReplyKeyboardRemove(),
@@ -187,7 +186,7 @@ async def pdf_more_names(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return await _show_pdf_summary(update, context)
 
     else:
-        await update.message.reply_text("Bitte wähle eine der Optionen.")
+        await update.effective_message.reply_text("Bitte wähle eine der Optionen.")
         return PDF_MORE_NAMES
 
 
@@ -212,13 +211,9 @@ async def _show_pdf_summary(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         buttons.append(["➕ Eintrag hinzufügen"])
     buttons.append(["❌ Abbrechen"])
 
-    keyboard = ReplyKeyboardMarkup(
-        buttons,
-        one_time_keyboard=True,
-        resize_keyboard=True,
-    )
+    keyboard = inline_keyboard(buttons)
 
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         "\n".join(lines),
         parse_mode="HTML",
         reply_markup=keyboard,
@@ -228,10 +223,10 @@ async def _show_pdf_summary(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 async def pdf_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Handler: PDF-Zusammenfassung bestätigen, bearbeiten oder löschen."""
-    text = update.message.text.strip()
+    text = user_input(update)
 
     if text == "❌ Abbrechen":
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             "❌ Abgebrochen. Sende /start um von vorne zu beginnen.",
             reply_markup=ReplyKeyboardRemove(),
         )
@@ -246,16 +241,12 @@ async def pdf_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
         buttons = []
         for i, (name, kurban_type) in enumerate(entries):
             num = _pdf_start(context) + i
-            buttons.append([f"{num}. {name.upper()} – {kurban_type}"])
+            buttons.append([(f"{num}. {name.upper()} – {kurban_type}", f"edit:{i}")])
 
         buttons.append(["↩️ Zurück"])
 
-        keyboard = ReplyKeyboardMarkup(
-            buttons,
-            one_time_keyboard=True,
-            resize_keyboard=True,
-        )
-        await update.message.reply_text(
+        keyboard = inline_keyboard(buttons)
+        await update.effective_message.reply_text(
             "✏️ Welchen Eintrag möchtest du bearbeiten?",
             reply_markup=keyboard,
         )
@@ -265,7 +256,7 @@ async def pdf_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
         entries = context.user_data["pdf_entries"]
 
         if len(entries) <= 1:
-            await update.message.reply_text(
+            await update.effective_message.reply_text(
                 "❌ Du musst mindestens einen Eintrag behalten.\n"
                 "Sende /cancel um komplett abzubrechen."
             )
@@ -274,16 +265,12 @@ async def pdf_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
         buttons = []
         for i, (name, kurban_type) in enumerate(entries):
             num = _pdf_start(context) + i
-            buttons.append([f"🗑️ {num}. {name.upper()} – {kurban_type}"])
+            buttons.append([(f"🗑️ {num}. {name.upper()} – {kurban_type}", f"del:{i}")])
 
         buttons.append(["↩️ Zurück"])
 
-        keyboard = ReplyKeyboardMarkup(
-            buttons,
-            one_time_keyboard=True,
-            resize_keyboard=True,
-        )
-        await update.message.reply_text(
+        keyboard = inline_keyboard(buttons)
+        await update.effective_message.reply_text(
             "🗑️ Welchen Eintrag möchtest du löschen?",
             reply_markup=keyboard,
         )
@@ -292,9 +279,9 @@ async def pdf_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
     elif text == "➕ Eintrag hinzufügen":
         entries = context.user_data["pdf_entries"]
         if len(entries) >= 7:
-            await update.message.reply_text("❌ Maximum von 7 Einträgen bereits erreicht.")
+            await update.effective_message.reply_text("❌ Maximum von 7 Einträgen bereits erreicht.")
             return await _show_pdf_summary(update, context)
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             f"✏️ Gib den *{len(entries) + 1}. Namen* ein:",
             parse_mode="Markdown",
             reply_markup=ReplyKeyboardRemove(),
@@ -302,19 +289,27 @@ async def pdf_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
         return PDF_ENTER_NAME
 
     else:
-        await update.message.reply_text("Bitte wähle eine der Optionen.")
+        await update.effective_message.reply_text("Bitte wähle eine der Optionen.")
         return PDF_CONFIRM
 
 
 async def pdf_edit_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Handler: Eintrag zum Bearbeiten/Löschen auswählen."""
-    text = update.message.text.strip()
+    text = user_input(update)
 
     if text == "↩️ Zurück":
         return await _show_pdf_summary(update, context)
 
     entries = context.user_data["pdf_entries"]
 
+
+    # Klick auf einen Button: "del:<i>" bzw. "edit:<i>"
+    action, _, index = text.partition(":")
+    if action in ("del", "edit") and index.isdigit() and int(index) < len(entries):
+        i = int(index)
+        name, kurban_type = entries[i]
+        num = _pdf_start(context) + i
+        text = f"🗑️ {num}. {name.upper()} – {kurban_type}" if action == "del" else f"{num}. {name.upper()} – {kurban_type}"
 
     # Löschen?
     if text.startswith("🗑️ "):
@@ -324,7 +319,7 @@ async def pdf_edit_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             expected = f"🗑️ {num}. {name.upper()} – {kurban_type}"
             if text == expected:
                 removed = entries.pop(i)
-                await update.message.reply_text(
+                await update.effective_message.reply_text(
                     f"🗑️ Eintrag gelöscht: {removed[0].upper()} – {removed[1]}",
                     reply_markup=ReplyKeyboardRemove(),
                 )
@@ -336,38 +331,34 @@ async def pdf_edit_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         expected = f"{num}. {name.upper()} – {kurban_type}"
         if text == expected:
             context.user_data["pdf_edit_index"] = i
-            await update.message.reply_text(
+            await update.effective_message.reply_text(
                 f"✏️ Eintrag {num}: <b>{esc(name.upper())}</b> – {kurban_type}\n\n"
                 f"Gib den <b>neuen Namen</b> ein\n"
-                f"<i>(oder sende /keep um den Namen beizubehalten):</i>",
+                f"<i>(oder tippe auf {BTN_KEEP}):</i>",
                 parse_mode="HTML",
-                reply_markup=ReplyKeyboardRemove(),
+                reply_markup=inline_keyboard([[(BTN_KEEP, "keep")]]),
             )
             return PDF_EDIT_NAME
 
-    await update.message.reply_text("❌ Eintrag nicht gefunden. Bitte wähle erneut.")
+    await update.effective_message.reply_text("❌ Eintrag nicht gefunden. Bitte wähle erneut.")
     return await _show_pdf_summary(update, context)
 
 
 async def pdf_edit_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Handler: Bearbeiteten Namen eingeben."""
-    text = update.message.text.strip()
+    text = user_input(update)
     idx = context.user_data["pdf_edit_index"]
     entries = context.user_data["pdf_entries"]
 
-    if text == "/keep":
+    if text in ("/keep", "keep"):
         # Name beibehalten, nur Typ ändern
         context.user_data["pdf_edit_new_name"] = entries[idx][0]
     else:
         context.user_data["pdf_edit_new_name"] = text
 
-    keyboard = ReplyKeyboardMarkup(
-        [[t] for t in KURBAN_TYPES],
-        one_time_keyboard=True,
-        resize_keyboard=True,
-    )
+    keyboard = inline_keyboard(TYPE_BUTTONS)
 
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         f"Wähle den *neuen Kurban-Typ*\n"
         f"_(aktuell: {entries[idx][1]}):_",
         parse_mode="Markdown",
@@ -378,15 +369,11 @@ async def pdf_edit_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
 
 async def pdf_edit_type(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Handler: Bearbeiteten Kurban-Typ auswählen."""
-    kurban_type = update.message.text.strip()
+    kurban_type = user_input(update)
 
     if kurban_type not in KURBAN_TYPES:
-        keyboard = ReplyKeyboardMarkup(
-            [[t] for t in KURBAN_TYPES],
-            one_time_keyboard=True,
-            resize_keyboard=True,
-        )
-        await update.message.reply_text(
+        keyboard = inline_keyboard(TYPE_BUTTONS)
+        await update.effective_message.reply_text(
             "❌ Ungültiger Typ. Bitte wähle eine der Optionen:",
             reply_markup=keyboard,
         )
@@ -399,7 +386,7 @@ async def pdf_edit_type(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     old_name, old_type = entries[idx]
     entries[idx] = (new_name, kurban_type)
 
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         f"✅ Eintrag aktualisiert:\n"
         f"  Alt: {esc(old_name.upper())} – {old_type}\n"
         f"  Neu: <b>{esc(new_name.upper())}</b> – {kurban_type}",
@@ -419,7 +406,7 @@ async def _generate_and_send_pdf(update: Update, context: ContextTypes.DEFAULT_T
     entries = context.user_data["pdf_entries"]
 
 
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         "⏳ *PDF wird erstellt...*",
         parse_mode="Markdown",
         reply_markup=ReplyKeyboardRemove(),
@@ -472,7 +459,7 @@ async def _generate_and_send_pdf(update: Update, context: ContextTypes.DEFAULT_T
             except Exception as e:
                 logger.error(f"PDF-Benachrichtigung an NOTIFY_USER fehlgeschlagen: {e}")
 
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             "✨ Fertig! Sende /start um eine neue Automatisierung zu starten.",
             parse_mode="Markdown",
         )
@@ -480,7 +467,7 @@ async def _generate_and_send_pdf(update: Update, context: ContextTypes.DEFAULT_T
     except Exception as e:
         code = new_error_code()
         logger.error(f"PDF-Generierung fehlgeschlagen [{code}]: {e}", exc_info=True)
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             f"❌ Das PDF konnte leider nicht erstellt werden (Fehler-Code {code}).\n"
             "Bitte versuche es erneut mit /start. Wenn es wieder passiert, "
             "gib den Fehler-Code an den Admin weiter."
@@ -496,16 +483,37 @@ async def _generate_and_send_pdf(update: Update, context: ContextTypes.DEFAULT_T
 def pdf_states() -> dict:
     """States des PDF-Ablaufs für den ConversationHandler."""
     text = filters.TEXT & ~filters.COMMAND
+    # Jeder Schritt nimmt Klicks auf seine eigenen Buttons UND getippten Text an.
+    # Klicks auf Buttons anderer Schritte landen beim stale_button-Handler.
     return {
-        PDF_START_NUMBER: [MessageHandler(text, pdf_start_number)],
+        PDF_START_NUMBER: [
+            on_button(pdf_start_number, "auto"),
+            MessageHandler(text, pdf_start_number),
+        ],
         PDF_ENTER_NAME: [MessageHandler(text, pdf_enter_name)],
-        PDF_CHOOSE_TYPE: [MessageHandler(text, pdf_choose_type)],
-        PDF_MORE_NAMES: [MessageHandler(text, pdf_more_names)],
-        PDF_CONFIRM: [MessageHandler(text, pdf_confirm)],
-        PDF_EDIT_CHOICE: [MessageHandler(text, pdf_edit_choice)],
+        PDF_CHOOSE_TYPE: [
+            on_button(pdf_choose_type, *KURBAN_TYPES),
+            MessageHandler(text, pdf_choose_type),
+        ],
+        PDF_MORE_NAMES: [
+            on_button(pdf_more_names, BTN_MORE, BTN_FINISH),
+            MessageHandler(text, pdf_more_names),
+        ],
+        PDF_CONFIRM: [
+            on_button(pdf_confirm, BTN_CREATE, BTN_EDIT, BTN_DELETE, BTN_ADD, BTN_ABORT),
+            MessageHandler(text, pdf_confirm),
+        ],
+        PDF_EDIT_CHOICE: [
+            on_button(pdf_edit_choice, pattern=rf"^((edit|del):\d+|{button_pattern(BTN_BACK)[1:-1]})$"),
+            MessageHandler(text, pdf_edit_choice),
+        ],
         PDF_EDIT_NAME: [
+            on_button(pdf_edit_name, "keep"),
             MessageHandler(text, pdf_edit_name),
             CommandHandler("keep", pdf_edit_name),
         ],
-        PDF_EDIT_TYPE: [MessageHandler(text, pdf_edit_type)],
+        PDF_EDIT_TYPE: [
+            on_button(pdf_edit_type, *KURBAN_TYPES),
+            MessageHandler(text, pdf_edit_type),
+        ],
     }

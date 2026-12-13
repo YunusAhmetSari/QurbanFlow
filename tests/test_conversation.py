@@ -214,3 +214,169 @@ def test_conversation_times_out(isolated_paths, monkeypatch):
             await app.shutdown()
 
     asyncio.run(scenario())
+
+
+# ── Inline-Buttons ───────────────────────────────────────────────────────────
+
+def make_click(app, user_id, data, update_id, label="Button"):
+    """Simuliert den Klick auf einen Inline-Button unter einer Bot-Nachricht."""
+    return Update.de_json({
+        "update_id": update_id,
+        "callback_query": {
+            "id": str(update_id),
+            "chat_instance": "x",
+            "data": data,
+            "from": {"id": user_id, "is_bot": False, "first_name": f"U{user_id}"},
+            "message": {
+                "message_id": 500 + update_id,
+                "date": int(time.time()),
+                "text": "Frage vom Bot",
+                "chat": {"id": user_id, "type": "private"},
+                "from": {"id": 999, "is_bot": True, "first_name": "B"},
+                "reply_markup": {"inline_keyboard": [[{"text": label, "callback_data": data}]]},
+            },
+        },
+    }, app.bot)
+
+
+@pytest.mark.filterwarnings("ignore:Ignoring `conversation_timeout`")
+def test_pdf_flow_with_inline_buttons(isolated_paths, monkeypatch):
+    sent, answers, edits = [], [], []
+
+    async def fake_send_message(self, chat_id, text, *args, **kwargs):
+        sent.append((text, kwargs.get("reply_markup")))
+
+    async def fake_answer(self, callback_query_id, text=None, *args, **kwargs):
+        answers.append(text)
+        return True
+
+    async def fake_edit_text(self, text, *args, **kwargs):
+        edits.append(text)
+        return True
+
+    async def fake_edit_markup(self, *args, **kwargs):
+        edits.append(None)
+        return True
+
+    documents = []
+
+    async def fake_send_document(self, *args, **kwargs):
+        documents.append(kwargs.get("caption") or "")
+        return True
+
+    monkeypatch.setattr(common, "ALLOWED_USER_IDS", [1])
+
+    async def scenario():
+        with patch.object(Bot, "send_message", fake_send_message), \
+             patch.object(Bot, "answer_callback_query", fake_answer), \
+             patch.object(Bot, "edit_message_text", fake_edit_text), \
+             patch.object(Bot, "edit_message_reply_markup", fake_edit_markup), \
+             patch.object(Bot, "send_document", fake_send_document), \
+             patch.object(Bot, "send_chat_action", _fake_ok), \
+             patch.object(ExtBot, "initialize", _fake_initialize), \
+             patch.object(ExtBot, "shutdown", _fake_shutdown):
+            app = Application.builder().token("123:TEST").updater(None).build()
+            conv = h.get_conversation_handler()
+            app.add_handler(conv)
+            app.add_handler(tb.CallbackQueryHandler(common.stale_button))
+            await app.initialize()
+            n = iter(range(1, 1000))
+
+            async def say(text):
+                await app.process_update(make_update(app, 1, text, next(n)))
+
+            async def click(data, label="Button"):
+                await app.process_update(make_click(app, 1, data, next(n), label))
+
+            def state():
+                return conv._conversations.get((1, 1))
+
+            await say("/start")
+            menu = sent[-1][1]
+            assert menu.inline_keyboard[0][0].callback_data == "🎬 Kurban-Video erstellen"
+
+            await click("📄 Kurban-Liste (PDF)", "📄 Kurban-Liste (PDF)")
+            assert state() == common.PDF_START_NUMBER
+            assert "➡️ <b>📄 Kurban-Liste (PDF)</b>" in edits[-1], "Auswahl wird unter der Frage vermerkt"
+
+            # Button aus einem anderen Schritt → "nicht mehr aktiv", State bleibt
+            await click("VACİP")
+            assert state() == common.PDF_START_NUMBER
+            assert answers[-1] == "Dieser Button ist nicht mehr aktiv."
+
+            await click("auto")
+            assert state() == common.PDF_ENTER_NAME
+            await say("Max Mustermann")
+            await click("ADAK", "ADAK")
+            assert state() == common.PDF_MORE_NAMES
+            await click("➕ Weiteren Namen hinzufügen")
+            await say("Erika Musterfrau mit einem sehr langen Namen, der länger als 64 Bytes ist")
+            await click("VACİP")
+            await click("✅ Fertig – PDF erstellen")
+            assert state() == common.PDF_CONFIRM
+
+            # Löschen über Button mit kurzer Kennung (lange Namen passen nicht in callback_data)
+            await click("🗑️ Eintrag löschen")
+            delete_menu = sent[-1][1]
+            assert [b[0].callback_data for b in delete_menu.inline_keyboard] == ["del:0", "del:1", "↩️ Zurück"]
+            await click("del:1")
+            assert state() == common.PDF_CONFIRM
+            assert app.user_data[1]["pdf_entries"] == [("Max Mustermann", "ADAK")]
+
+            # Bearbeiten: Namen per Button beibehalten, Typ ändern
+            await click("✏️ Eintrag bearbeiten")
+            await click("edit:0")
+            assert state() == common.PDF_EDIT_NAME
+            await click("keep")
+            await click("ŞÜKÜR")
+            assert app.user_data[1]["pdf_entries"] == [("Max Mustermann", "ŞÜKÜR")]
+
+            await click("✅ PDF erstellen")
+            assert state() is None, "Vorgang beendet nach dem PDF"
+            assert len(documents) == 1 and "Kurban-Liste erstellt" in documents[0]
+            await app.shutdown()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.filterwarnings("ignore:Ignoring `conversation_timeout`")
+def test_old_done_button_does_not_finish_next_step(isolated_paths, monkeypatch):
+    """Ein alter "Fertig"-Button vom Flyer-Schritt beendet nicht den Opfertier-Schritt."""
+    answers = []
+
+    async def fake_send_message(self, *args, **kwargs):
+        return None
+
+    async def fake_answer(self, callback_query_id, text=None, *args, **kwargs):
+        answers.append(text)
+        return True
+
+    monkeypatch.setattr(common, "ALLOWED_USER_IDS", [1])
+
+    async def scenario():
+        with patch.object(Bot, "send_message", fake_send_message), \
+             patch.object(Bot, "answer_callback_query", fake_answer), \
+             patch.object(Bot, "edit_message_text", _fake_ok), \
+             patch.object(Bot, "edit_message_reply_markup", _fake_ok), \
+             patch.object(ExtBot, "initialize", _fake_initialize), \
+             patch.object(ExtBot, "shutdown", _fake_shutdown):
+            app = Application.builder().token("123:TEST").updater(None).build()
+            conv = h.get_conversation_handler()
+            app.add_handler(conv)
+            app.add_handler(tb.CallbackQueryHandler(common.stale_button))
+            await app.initialize()
+            await app.process_update(make_update(app, 1, "/start", 1))
+            await app.process_update(make_click(app, 1, "🎬 Kurban-Video erstellen", 2))
+            assert conv._conversations[(1, 1)] == common.AWAITING_FLYER
+            conv._conversations[(1, 1)] = common.AWAITING_ANIMAL_PHOTO
+            app.user_data[1]["media_files"]["animal"] = []
+
+            await app.process_update(make_click(app, 1, f"collect:{common.AWAITING_FLYER}", 3))
+            assert conv._conversations[(1, 1)] == common.AWAITING_ANIMAL_PHOTO
+            assert answers[-1] == "Dieser Button ist nicht mehr aktiv."
+
+            await app.process_update(make_click(app, 1, f"collect:{common.AWAITING_ANIMAL_PHOTO}", 4))
+            assert conv._conversations[(1, 1)] == common.AWAITING_SLAUGHTER_VIDEO
+            await app.shutdown()
+
+    asyncio.run(scenario())

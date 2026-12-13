@@ -9,10 +9,12 @@ Die eigentlichen Abläufe liegen in:
 """
 
 import logging
+import warnings
 
-from telegram import Update, ReplyKeyboardMarkup, ReplyKeyboardRemove
+from telegram import Update, ReplyKeyboardRemove
 from telegram.error import TelegramError
 from telegram.helpers import escape_markdown
+from telegram.warnings import PTBUserWarning
 from telegram.ext import (
     ContextTypes,
     ConversationHandler,
@@ -22,7 +24,7 @@ from telegram.ext import (
     filters,
 )
 
-from bot.common import CHOOSE_AUTOMATION, cancel, is_authorized
+from bot.common import CHOOSE_AUTOMATION, cancel, inline_keyboard, is_authorized, on_button, user_input
 from bot.pdf_flow import pdf_states, start_pdf_flow
 from bot.video_flow import discard_temp_files, start_video_flow, video_states
 from config import CONVERSATION_TIMEOUT_MIN
@@ -31,6 +33,8 @@ from core.pdf_generator import get_stats_text
 logger = logging.getLogger(__name__)
 
 MAIN_MENU = [["🎬 Kurban-Video erstellen"], ["📄 Kurban-Liste (PDF)"], ["📊 Statistik"]]
+MAIN_MENU_OPTIONS = [label for row in MAIN_MENU for label in row]
+
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -38,12 +42,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     user = update.effective_user
 
     if not is_authorized(user.id):
-        await update.message.reply_text("⛔ Du bist nicht berechtigt, diesen Bot zu nutzen.")
+        await update.effective_message.reply_text("⛔ Du bist nicht berechtigt, diesen Bot zu nutzen.")
         return ConversationHandler.END
 
-    keyboard = ReplyKeyboardMarkup(MAIN_MENU, one_time_keyboard=True, resize_keyboard=True)
+    keyboard = inline_keyboard(MAIN_MENU)
 
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         f"🕌 *Bismillah!* Willkommen, {escape_markdown(user.first_name or '', version=1)}!\n\n"
         "Was möchtest du tun?",
         parse_mode="Markdown",
@@ -58,7 +62,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
 async def choose_automation(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Handler: Auswahl zwischen Video, PDF und Statistik."""
-    text = update.message.text.strip()
+    text = user_input(update)
 
     if text == "🎬 Kurban-Video erstellen":
         return await start_video_flow(update, context)
@@ -67,14 +71,16 @@ async def choose_automation(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return await start_pdf_flow(update, context)
 
     if text == "📊 Statistik":
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             get_stats_text(),
             parse_mode="Markdown",
-            reply_markup=ReplyKeyboardMarkup(MAIN_MENU, one_time_keyboard=True, resize_keyboard=True),
+            reply_markup=inline_keyboard(MAIN_MENU),
         )
         return CHOOSE_AUTOMATION
 
-    await update.message.reply_text("Bitte wähle eine der Optionen.")
+    await update.effective_message.reply_text(
+        "Bitte wähle eine der Optionen.", reply_markup=inline_keyboard(MAIN_MENU)
+    )
     return CHOOSE_AUTOMATION
 
 
@@ -109,10 +115,19 @@ def get_conversation_handler(persistent: bool = False) -> ConversationHandler:
             überstehen dann einen Neustart. In Tests ohne Persistence: False.
     """
     timeout = CONVERSATION_TIMEOUT_MIN * 60 if CONVERSATION_TIMEOUT_MIN > 0 else None
+    # Buttons werden pro Chat verfolgt (nicht pro Nachricht) – das ist hier so gewollt;
+    # PTB weist beim Erstellen sonst mit einer Warnung zu per_message darauf hin.
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=".*per_message.*", category=PTBUserWarning)
+        return _build_conversation_handler(timeout, persistent)
+
+
+def _build_conversation_handler(timeout, persistent: bool) -> ConversationHandler:
     return ConversationHandler(
         entry_points=[CommandHandler("start", start)],
         states={
             CHOOSE_AUTOMATION: [
+                on_button(choose_automation, *MAIN_MENU_OPTIONS),
                 MessageHandler(filters.TEXT & ~filters.COMMAND, choose_automation),
             ],
             **video_states(),

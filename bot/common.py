@@ -1,7 +1,7 @@
 """
 QurbanFlow – Gemeinsame Bausteine der Bot-Handler
 
-States, Button-Texte, Limits, Zugriffsprüfung, HTML-Escaping,
+States, Button-Texte, Inline-Buttons, Limits, Zugriffsprüfung, HTML-Escaping,
 Fehler-Codes, Admin-Benachrichtigung sowie /cancel und /help.
 
 Hinweis: Andere Module rufen notify_admin als common.notify_admin(...) auf,
@@ -10,11 +10,13 @@ damit Tests sie an einer Stelle ersetzen können.
 
 import html
 import logging
+import re
 import uuid
+from typing import Iterable, Union
 
-from telegram import Update, ReplyKeyboardRemove
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, ReplyKeyboardRemove
 from telegram.error import TelegramError
-from telegram.ext import ContextTypes, ConversationHandler
+from telegram.ext import CallbackQueryHandler, ContextTypes, ConversationHandler
 
 from config import ADMIN_USER_ID, ALLOW_ALL_USERS, ALLOWED_USER_IDS
 
@@ -84,9 +86,93 @@ async def notify_admin(bot, text: str) -> None:
         logger.error(f"Admin-Benachrichtigung fehlgeschlagen: {e}")
 
 
+# ── Inline-Buttons ──────────────────────────────────────────────────────────
+# Buttons hängen direkt unter der Nachricht (statt einer Tastatur unten).
+# Ein Button schickt dem Bot seinen "data"-Wert. Meist ist das einfach der
+# Button-Text – so verarbeiten die Handler Klick und getippten Text gleich.
+
+Button = Union[str, tuple]  # "Text"  oder  ("Text", "data")
+
+
+def inline_keyboard(rows: Iterable[Iterable[Button]]) -> InlineKeyboardMarkup:
+    """
+    Baut Inline-Buttons aus Zeilen.
+    Jeder Button ist "Text" (data = Text) oder ("Text", "data").
+    """
+    keyboard = []
+    for row in rows:
+        line = []
+        for button in row:
+            text, data = button if isinstance(button, tuple) else (button, button)
+            line.append(InlineKeyboardButton(text, callback_data=data))
+        keyboard.append(line)
+    return InlineKeyboardMarkup(keyboard)
+
+
+def user_input(update: Update) -> str:
+    """Eingabe des Nutzers: Daten des geklickten Buttons oder getippter Text."""
+    query = getattr(update, "callback_query", None)
+    if query is not None:
+        return (query.data or "").strip()
+    message = getattr(update, "message", None)
+    return ((message.text if message else "") or "").strip()
+
+
+def button_pattern(*values: str) -> str:
+    """Regex, die genau diese Button-Daten erkennt (für CallbackQueryHandler)."""
+    return "^(" + "|".join(re.escape(v) for v in values) + ")$"
+
+
+async def _mark_choice(query) -> None:
+    """Buttons unter der Nachricht entfernen und die Auswahl darunter vermerken."""
+    chosen = query.data
+    markup = query.message.reply_markup if query.message else None
+    if markup:
+        for row in markup.inline_keyboard:
+            for button in row:
+                if button.callback_data == query.data:
+                    chosen = button.text
+    try:
+        if query.message and query.message.text:
+            await query.edit_message_text(
+                f"{query.message.text_html}\n\n➡️ <b>{esc(chosen)}</b>",
+                parse_mode="HTML",
+            )
+        else:
+            await query.edit_message_reply_markup(reply_markup=None)
+    except TelegramError as e:
+        # z.B. Nachricht zu alt oder schon bearbeitet – nicht schlimm
+        logger.debug(f"Buttons konnten nicht entfernt werden: {e}")
+
+
+def on_button(handler, *values: str, pattern: str = None, block: bool = True) -> CallbackQueryHandler:
+    """
+    CallbackQueryHandler für einen bestehenden Handler: bestätigt den Klick,
+    entfernt die Buttons (kein Doppelklick) und ruft dann den Handler auf.
+    """
+    async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        query = update.callback_query
+        await query.answer()
+        await _mark_choice(query)
+        return await handler(update, context)
+
+    wrapper.__name__ = f"button_{getattr(handler, '__name__', 'handler')}"
+    return CallbackQueryHandler(wrapper, pattern=pattern or button_pattern(*values), block=block)
+
+
+async def stale_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Klick auf einen Button aus einem früheren Schritt/Vorgang."""
+    query = update.callback_query
+    await query.answer("Dieser Button ist nicht mehr aktiv.", show_alert=False)
+    try:
+        await query.edit_message_reply_markup(reply_markup=None)
+    except TelegramError:
+        pass
+
+
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Handler für /cancel – Bricht den Workflow ab."""
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         "❌ Abgebrochen. Sende /start um von vorne zu beginnen.",
         reply_markup=ReplyKeyboardRemove(),
     )

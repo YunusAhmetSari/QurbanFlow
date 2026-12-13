@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from telegram import BotCommand, Update
 from telegram.error import TelegramError
-from telegram.ext import Application, CommandHandler, ContextTypes, PicklePersistence
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, PicklePersistence
 
 from config import (
     prepare_directories,
@@ -30,7 +30,7 @@ from config import (
     TELEGRAM_API_BASE_FILE_URL,
     TELEGRAM_LOCAL_MODE,
 )
-from bot.common import cancel, help_command, new_error_code, notify_admin
+from bot.common import cancel, help_command, new_error_code, notify_admin, stale_button
 from bot.handlers import get_conversation_handler
 from core.storage import cleanup_storage, free_space_gb
 
@@ -151,6 +151,8 @@ def main():
 
     # Handler registrieren
     application.add_handler(get_conversation_handler(persistent=True))
+    # Klicks auf Buttons, die zu keinem laufenden Schritt passen (alte Nachrichten)
+    application.add_handler(CallbackQueryHandler(stale_button))
     # Globaler Cancel-Handler, falls der Nutzer gerade nicht in der Konversation ist
     application.add_handler(CommandHandler("cancel", cancel))
     application.add_handler(CommandHandler("help", help_command))

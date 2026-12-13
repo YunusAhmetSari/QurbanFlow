@@ -15,10 +15,17 @@ import re
 import shutil
 from pathlib import Path
 
-from telegram import Update, ReplyKeyboardMarkup, ReplyKeyboardRemove
+from telegram import Update, ReplyKeyboardRemove
 from telegram.constants import ChatAction
 from telegram.error import BadRequest, TelegramError
-from telegram.ext import ContextTypes, ConversationHandler, CommandHandler, MessageHandler, filters
+from telegram.ext import (
+    CallbackQueryHandler,
+    ContextTypes,
+    ConversationHandler,
+    CommandHandler,
+    MessageHandler,
+    filters,
+)
 
 from bot import common
 from bot.common import (
@@ -33,6 +40,10 @@ from bot.common import (
     DOWNLOAD_LIMIT_MB,
     MAX_FILES_PER_STEP,
     UPLOAD_LIMIT_MB,
+    button_pattern,
+    inline_keyboard,
+    on_button,
+    user_input,
     esc,
     new_error_code,
 )
@@ -55,7 +66,7 @@ def discard_temp_files(user_id: int) -> None:
 async def start_video_flow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Startet den Video-Ablauf (aus dem Hauptmenü)."""
     context.user_data["media_files"] = {key: [] for key in MEDIA_STEPS}
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         "📸 *Schritt 1:* Sende mir bitte den *Flyer* (Vollbild) als Foto.\n"
         "Du kannst auch *mehrere Flyer* schicken (auch als Album).\n"
         f"Danach tippe auf *{BTN_DONE}* – oder schreib direkt den *Spendernamen*.",
@@ -83,13 +94,19 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm", ".3gp"}
 
 
-def _keyboard(count: int, optional: bool):
-    """Tastatur für Sammelschritte: 'Überspringen' solange leer (optional), danach 'Fertig'."""
+def _collect_data(state: int) -> str:
+    """Button-Daten für "Fertig/Überspringen" – je Schritt verschieden, damit ein
+    alter Fertig-Button aus einem früheren Schritt nicht den aktuellen beendet."""
+    return f"collect:{state}"
+
+
+def _keyboard(state: int, count: int, optional: bool):
+    """Button für Sammelschritte: 'Überspringen' solange leer (optional), danach 'Fertig'."""
     if count > 0:
-        return ReplyKeyboardMarkup([[BTN_DONE]], resize_keyboard=True)
+        return inline_keyboard([[(BTN_DONE, _collect_data(state))]])
     if optional:
-        return ReplyKeyboardMarkup([[BTN_SKIP]], resize_keyboard=True)
-    return ReplyKeyboardRemove()
+        return inline_keyboard([[(BTN_SKIP, _collect_data(state))]])
+    return None
 
 
 def _extract_media(message, kind: str):
@@ -136,38 +153,38 @@ async def _receive_media(
 
     if len(files) >= MAX_FILES_PER_STEP:
         if in_album:
-            _album_note(update, context, key, optional, "skipped")
+            _album_note(update, context, key, state, optional, "skipped")
             return state
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             f"⚠️ Maximal {MAX_FILES_PER_STEP} Dateien pro Schritt. "
             f"Diese Datei wurde nicht übernommen – tippe auf *{BTN_DONE}*.",
             parse_mode="Markdown",
-            reply_markup=_keyboard(len(files), optional),
+            reply_markup=_keyboard(state, len(files), optional),
         )
         return state
 
     media, ext = _extract_media(update.message, kind)
     if media is None:
         if in_album:
-            _album_note(update, context, key, optional, "wrong")
+            _album_note(update, context, key, state, optional, "wrong")
             return state
         wanted = "ein *Foto*" if kind == "image" else "ein *Video*"
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             f"❌ Hier erwarte ich {wanted} ({label}).\n"
             f"Wenn du alles gesendet hast, tippe auf *{BTN_DONE}*.",
             parse_mode="Markdown",
-            reply_markup=_keyboard(len(files), optional),
+            reply_markup=_keyboard(state, len(files), optional),
         )
         return state
 
     # Ohne eigenen Bot-API-Server dürfen Bots nur Dateien bis 20 MB herunterladen
     size_mb = (getattr(media, "file_size", 0) or 0) / 1024 / 1024
     if not TELEGRAM_LOCAL_MODE and size_mb > DOWNLOAD_LIMIT_MB:
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             f"❌ Diese Datei ist {size_mb:.0f} MB groß. Ohne eigenen Telegram-Server kann ich "
             f"nur Dateien bis {DOWNLOAD_LIMIT_MB} MB annehmen.\n"
             "Bitte kürze oder komprimiere das Video und sende es erneut.",
-            reply_markup=_keyboard(len(files), optional),
+            reply_markup=_keyboard(state, len(files), optional),
         )
         return state
 
@@ -186,29 +203,29 @@ async def _receive_media(
             )
         else:
             text = "❌ Telegram hat die Datei nicht herausgegeben. Bitte sende sie erneut."
-        await update.message.reply_text(text, reply_markup=_keyboard(len(files), optional))
+        await update.effective_message.reply_text(text, reply_markup=_keyboard(state, len(files), optional))
         return state
     except (TelegramError, OSError) as e:
         logger.error(f"Download fehlgeschlagen ({label} {number}): {e}")
         file_path.unlink(missing_ok=True)
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             "❌ Die Datei konnte nicht heruntergeladen werden (Verbindungsproblem). "
             "Bitte sende sie erneut.",
-            reply_markup=_keyboard(len(files), optional),
+            reply_markup=_keyboard(state, len(files), optional),
         )
         return state
     files.append(str(file_path))
 
     if in_album:
         # Album: eine Sammelbestätigung statt einer Nachricht pro Datei
-        _album_note(update, context, key, optional, "ok")
+        _album_note(update, context, key, state, optional, "ok")
         return state
 
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         f"✅ {label} {number} erhalten.\n"
         f"_Weitere senden oder auf {BTN_DONE} tippen._",
         parse_mode="Markdown",
-        reply_markup=_keyboard(len(files), optional),
+        reply_markup=_keyboard(state, len(files), optional),
     )
     return state
 
@@ -220,13 +237,13 @@ async def _receive_media(
 _album_acks: dict = {}  # (chat_id, media_group_id) → dict mit Zählern und Task
 
 
-def _album_note(update: Update, context, key: str, optional: bool, kind: str) -> None:
+def _album_note(update: Update, context, key: str, state: int, optional: bool, kind: str) -> None:
     """Merkt sich eine Datei eines Albums und (re)startet den Timer für die Sammelbestätigung."""
     chat_id = update.effective_chat.id
     album_key = (chat_id, update.message.media_group_id)
     entry = _album_acks.get(album_key)
     if entry is None:
-        entry = {"ok": 0, "skipped": 0, "wrong": 0, "key": key, "optional": optional}
+        entry = {"ok": 0, "skipped": 0, "wrong": 0, "key": key, "state": state, "optional": optional}
         _album_acks[album_key] = entry
     entry[kind] += 1
     entry["message"] = update.message
@@ -259,7 +276,7 @@ async def _send_album_ack(album_key, context) -> None:
         lines.append(f"❌ {entry['wrong']} Datei(en) übersprungen – hier erwarte ich {wanted}.")
     lines.append(f"Weitere senden oder auf {BTN_DONE} tippen.")
     try:
-        await entry["message"].reply_text("\n".join(lines), reply_markup=_keyboard(total, optional))
+        await entry["message"].reply_text("\n".join(lines), reply_markup=_keyboard(entry["state"], total, optional))
     except TelegramError as e:
         logger.warning(f"Album-Bestätigung fehlgeschlagen: {e}")
 
@@ -277,10 +294,10 @@ def _text_hint(state: int, label: str, optional: bool):
     async def handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         count = len(context.user_data["media_files"][_STATE_KEYS[state]])
         extra = f" oder *{BTN_SKIP}*" if optional and count == 0 else ""
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             f"Bitte sende {label} oder tippe auf *{BTN_DONE}*{extra}.",
             parse_mode="Markdown",
-            reply_markup=_keyboard(count, optional),
+            reply_markup=_keyboard(state, count, optional),
         )
         return state
     return handler
@@ -298,7 +315,7 @@ async def flyer_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     (spart das Tippen auf "Fertig"). Ohne Flyer → Hinweis.
     """
     if not context.user_data["media_files"]["flyer"]:
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             "📸 Bitte sende zuerst mindestens *einen Flyer* als Foto. "
             "Danach kannst du direkt den Spendernamen eingeben.",
             parse_mode="Markdown",
@@ -313,12 +330,12 @@ async def finish_flyers(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     _cancel_album_acks(update.effective_chat.id)
     count = len(context.user_data["media_files"]["flyer"])
     if count == 0:
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             "❌ Bitte sende zuerst mindestens *einen Flyer*.", parse_mode="Markdown"
         )
         return AWAITING_FLYER
 
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         f"✅ {count} Flyer erhalten!\n\n"
         "✏️ Bitte gib jetzt den *Spendernamen* ein:",
         parse_mode="Markdown",
@@ -329,12 +346,12 @@ async def finish_flyers(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
 
 async def confirm_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Handler: Spendernamen entgegennehmen und Spender-Ordner anlegen."""
-    donor_name = update.message.text.strip()
+    donor_name = user_input(update)
 
     # Name muss nach dem Bereinigen (nur Buchstaben, Zahlen, Leerzeichen, -) übrig bleiben,
     # sonst entstünde ein Ordner ohne Namen
     if not normalize_name(donor_name):
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             "❌ Der Name muss mindestens einen Buchstaben oder eine Zahl enthalten. "
             "Bitte gib den Spendernamen erneut ein:"
         )
@@ -356,14 +373,14 @@ async def confirm_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         moved.append(str(dst))
     context.user_data["media_files"]["flyer"] = moved
 
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         f"✅ <b>Spender:</b> <code>{esc(donor_name)}</code>\n"
         f"📁 <b>Ordner:</b> <code>{esc(donor_path.name)}</code>\n\n"
         f"📸 <b>Schritt 2:</b> Sende jetzt die Bilder vom <b>Opfertier mit Flyer</b> "
         f"(eins oder mehrere).\n"
         f"<i>Oder tippe auf {BTN_SKIP}, um diesen Schritt zu überspringen.</i>",
         parse_mode="HTML",
-        reply_markup=_keyboard(0, optional=True),
+        reply_markup=_keyboard(AWAITING_ANIMAL_PHOTO, 0, optional=True),
     )
     return AWAITING_ANIMAL_PHOTO
 
@@ -382,7 +399,7 @@ async def finish_animal_photos(update: Update, context: ContextTypes.DEFAULT_TYP
     count = len(context.user_data["media_files"]["animal"])
     status = f"✅ {count} Opfertier-Bild(er) erhalten!" if count else "⏩ Opfertier-Bilder übersprungen."
 
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         f"{status}\n\n"
         "🎥 *Schritt 3:* Sende das *Schlachtungsvideo* (Gebet & Schlachtung).\n"
         "Du kannst auch *mehrere Videos* schicken.",
@@ -405,18 +422,18 @@ async def finish_slaughter_videos(update: Update, context: ContextTypes.DEFAULT_
     _cancel_album_acks(update.effective_chat.id)
     count = len(context.user_data["media_files"]["slaughter"])
     if count == 0:
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             "❌ Bitte sende mindestens *ein Schlachtungsvideo*.", parse_mode="Markdown"
         )
         return AWAITING_SLAUGHTER_VIDEO
 
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         f"✅ {count} Schlachtungsvideo(s) erhalten!\n\n"
         "🎥 *Schritt 4:* Sende das *Verteilungsvideo* (Fleisch & Gebete) – "
         "eins oder mehrere.\n"
         f"_Oder tippe auf {BTN_SKIP}, um diesen Schritt zu überspringen._",
         parse_mode="Markdown",
-        reply_markup=_keyboard(0, optional=True),
+        reply_markup=_keyboard(AWAITING_DISTRIBUTION_VIDEO, 0, optional=True),
     )
     return AWAITING_DISTRIBUTION_VIDEO
 
@@ -433,9 +450,11 @@ async def finish_distribution_videos(update: Update, context: ContextTypes.DEFAU
     """Handler: Verteilungsvideos abgeschlossen (oder übersprungen) → Zusammenfassung."""
     _cancel_album_acks(update.effective_chat.id)
     if not context.user_data["media_files"]["distribution"]:
-        await update.message.reply_text("⏩ Verteilungsvideos übersprungen.")
+        await update.effective_message.reply_text("⏩ Verteilungsvideos übersprungen.")
     return await _show_video_summary(update, context)
 
+
+ASSEMBLY_BUTTONS = [["🎬 Video erstellen!"], ["❌ Abbrechen"]]
 
 # State → Schlüssel in media_files (für die Text-Hinweise)
 _STATE_KEYS = {
@@ -455,13 +474,9 @@ async def _show_video_summary(update: Update, context: ContextTypes.DEFAULT_TYPE
         count = len(media[key])
         return f"✅ {count}" if count else "❌ (übersprungen)"
 
-    keyboard = ReplyKeyboardMarkup(
-        [["🎬 Video erstellen!"], ["❌ Abbrechen"]],
-        one_time_keyboard=True,
-        resize_keyboard=True,
-    )
+    keyboard = inline_keyboard(ASSEMBLY_BUTTONS)
 
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         f"✅ Alle Medien erhalten!\n\n"
         f"📋 <b>Zusammenfassung:</b>\n"
         f"👤 Spender: <code>{esc(donor_name)}</code>\n"
@@ -495,7 +510,11 @@ async def _keep_chat_action(bot, chat_id: int, action: str, stop: asyncio.Event)
 
 
 async def still_rendering(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Antwort auf Nachrichten, während das eigene Video noch gerendert wird."""
+    """Antwort auf Nachrichten/Klicks, während das eigene Video noch gerendert wird."""
+    query = getattr(update, "callback_query", None)
+    if query is not None:
+        await query.answer("⏳ Dein Video wird gerade erstellt – bitte warten.")
+        return
     if update.effective_message:
         await update.effective_message.reply_text(
             "⏳ Dein Video wird gerade erstellt – bitte warte, bis ich es dir schicke. "
@@ -527,21 +546,19 @@ async def confirm_assembly(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     Läuft als block=False-Handler: Das Rendern passiert in einem eigenen Thread,
     der Bot bleibt währenddessen für alle anderen Nachrichten ansprechbar.
     """
-    text = update.message.text.strip()
+    text = user_input(update)
 
     if text == "❌ Abbrechen":
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             "❌ Abgebrochen. Sende /start um von vorne zu beginnen.",
             reply_markup=ReplyKeyboardRemove(),
         )
         return ConversationHandler.END
 
     if text != "🎬 Video erstellen!":
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             "Bitte wähle eine Option.",
-            reply_markup=ReplyKeyboardMarkup(
-                [["🎬 Video erstellen!"], ["❌ Abbrechen"]], one_time_keyboard=True, resize_keyboard=True
-            ),
+            reply_markup=inline_keyboard(ASSEMBLY_BUTTONS),
         )
         return CONFIRM_ASSEMBLY
 
@@ -554,14 +571,14 @@ async def confirm_assembly(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     chat_id = update.effective_chat.id
 
     if _render_lock.locked():
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             "⏳ Gerade wird ein anderes Video erstellt. Deins ist danach dran – "
             "ich melde mich automatisch.",
             reply_markup=ReplyKeyboardRemove(),
         )
 
     async with _render_lock:
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             "⏳ *Video wird erstellt...*\n\n"
             "Das dauert meist weniger als eine Minute. Ich melde mich, wenn es fertig ist! 🎬",
             parse_mode="Markdown",
@@ -583,7 +600,7 @@ async def confirm_assembly(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             )
         except UserFacingError as e:
             logger.warning(f"Video-Assembly abgebrochen: {e}")
-            await update.message.reply_text(
+            await update.effective_message.reply_text(
                 f"❌ Das Video konnte nicht erstellt werden:\n{e}\n\n"
                 "Sende /start, um es noch einmal zu versuchen."
             )
@@ -591,7 +608,7 @@ async def confirm_assembly(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         except Exception as e:
             code = new_error_code()
             logger.error(f"Video-Assembly fehlgeschlagen [{code}]: {e}", exc_info=True)
-            await update.message.reply_text(
+            await update.effective_message.reply_text(
                 f"❌ Beim Erstellen des Videos ist ein technischer Fehler aufgetreten "
                 f"(Fehler-Code {code}).\n\n"
                 "Deine Dateien sind gespeichert. Sende /start, um es noch einmal zu versuchen. "
@@ -611,7 +628,7 @@ async def confirm_assembly(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     file_size_mb = result_path.stat().st_size / 1024 / 1024
     logger.info(f"Video erstellt: {result_path} ({file_size_mb:.1f} MB)")
 
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         f"✅ <b>Kurban-Video wurde erfolgreich erstellt!</b>\n\n"
         f"👤 Spender: <code>{esc(donor_name)}</code>\n"
         f"📦 Größe: {file_size_mb:.1f} MB\n\n"
@@ -633,7 +650,7 @@ async def confirm_assembly(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     too_big = not TELEGRAM_LOCAL_MODE and file_size_mb > UPLOAD_LIMIT_MB
     if too_big:
         logger.warning(f"Video zu groß für Telegram ohne lokalen API-Server: {file_size_mb:.1f} MB")
-        await update.message.reply_text(
+        await update.effective_message.reply_text(
             f"⚠️ Das Video ist {file_size_mb:.0f} MB groß. Ohne eigenen Telegram-Server "
             f"können Bots nur Dateien bis {UPLOAD_LIMIT_MB} MB verschicken.\n"
             f"Das Video liegt im Ordner <code>{esc(output_dir.name)}</code> "
@@ -644,7 +661,7 @@ async def confirm_assembly(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         try:
             await context.bot.send_video(chat_id=chat_id, **video_kwargs)
             logger.info(f"Video an User {update.effective_user.id} gesendet")
-            await update.message.reply_text("✨ Fertig! Sende /start um ein neues Video zu erstellen.")
+            await update.effective_message.reply_text("✨ Fertig! Sende /start um ein neues Video zu erstellen.")
         except TelegramError as send_err:
             logger.error(f"Video-Versand an User fehlgeschlagen: {send_err}")
             # Fallback: Als Dokument versuchen
@@ -658,7 +675,7 @@ async def confirm_assembly(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                     )
             except (TelegramError, OSError) as doc_err:
                 logger.error(f"Video-Versand als Dokument fehlgeschlagen: {doc_err}")
-                await update.message.reply_text(
+                await update.effective_message.reply_text(
                     "⚠️ Das Video wurde erstellt, konnte aber nicht gesendet werden.\n"
                     f"Es liegt im Ordner <code>{esc(output_dir.name)}</code> "
                     f"als <code>{esc(result_path.name)}</code>.",
@@ -696,6 +713,7 @@ def _collect_handlers(state: int, receive, finish, label: str, optional: bool, t
     """
     done_buttons = filters.Regex(f"^({re.escape(BTN_DONE)}|{re.escape(BTN_SKIP)})$")
     return [
+        on_button(finish, _collect_data(state)),
         CommandHandler(["fertig", "skip"], finish),
         MessageHandler(filters.TEXT & done_buttons, finish),
         MessageHandler(filters.TEXT & ~filters.COMMAND, text_handler or _text_hint(state, label, optional)),
@@ -729,9 +747,12 @@ def video_states() -> dict:
             # block=False: Das Rendern läuft im Hintergrund, der Bot bleibt
             # für alle anderen Nachrichten und Nutzer ansprechbar.
             MessageHandler(filters.TEXT & ~filters.COMMAND, confirm_assembly, block=False),
+            on_button(confirm_assembly, pattern=button_pattern("🎬 Video erstellen!", "❌ Abbrechen"),
+                      block=False),
         ],
         # Nachrichten, während das eigene Video noch gerendert wird
         ConversationHandler.WAITING: [
             MessageHandler(filters.ALL, still_rendering),
+            CallbackQueryHandler(still_rendering),
         ],
     }

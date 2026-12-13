@@ -4,7 +4,7 @@ Ein Telegram-Bot der automatisch Kurban-Videos zusammenschneidet und Kurban-List
 
 ## ✨ Features
 
-- 🤖 **Telegram-Bot** — Medien direkt an den Bot senden, auch mehrere pro Schritt oder als Album
+- 🤖 **Telegram-Bot** — Medien direkt an den Bot senden, auch mehrere pro Schritt oder als Album; Auswahl per Buttons direkt unter den Nachrichten
 - 💾 **Robuste Gespräche** — Angefangene Vorgänge überstehen einen Neustart; nach 30 Minuten ohne Nachricht werden sie beendet
 - 📁 **Intelligente Ordnerstruktur** — Automatischer Zähler pro Spender (z.B. Max Mustermann 1, Max Mustermann 2)
 - 🎬 **Automatischer Videoschnitt** — Clips werden nach festem Schema direkt mit FFmpeg zusammengebaut (ein 2,5-Minuten-Video in ca. 15 Sekunden)
