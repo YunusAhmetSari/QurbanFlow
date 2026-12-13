@@ -21,6 +21,7 @@ from telegram.error import TelegramError
 from telegram.ext import Application, CommandHandler, ContextTypes, PicklePersistence
 
 from config import (
+    prepare_directories,
     ALLOW_ALL_USERS,
     ALLOWED_USER_IDS,
     BOT_STATE_FILE,
@@ -105,6 +106,13 @@ def main():
         sys.exit(1)
 
     logger.info("🕌 QurbanFlow Bot wird gestartet...")
+
+    missing = prepare_directories()
+    if missing:
+        logger.warning(
+            "⚠️ Fehlende Vorlagen – Videos/PDFs schlagen fehl, bis sie da sind: "
+            + ", ".join(missing)
+        )
 
     if not ALLOWED_USER_IDS:
         if ALLOW_ALL_USERS:

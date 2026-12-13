@@ -153,8 +153,6 @@ Alle Einstellungen in `.env`:
 | `VIDEO_WIDTH` | 1280 | Ausgabe-Breite (px) |
 | `VIDEO_HEIGHT` | 720 | Ausgabe-Höhe (px) |
 | `VIDEO_FPS` | 24 | Frames pro Sekunde |
-| `TARGET_DBFS` | -20.0 | Ziel-Lautstärke für Audio-Normalisierung |
-| `AUDIO_FADE_DURATION` | 1.0 | Audio Fade-Dauer in Sekunden |
 
 ## 📁 Projektstruktur
 
@@ -169,7 +167,6 @@ QurbanFlow/
 ├── core/                   # Kernlogik
 │   ├── donor_manager.py    # Spenderverwaltung
 │   ├── video_assembler.py  # Video-Assembly (FFmpeg)
-│   ├── audio_processor.py  # Audio-Verarbeitung (derzeit ungenutzt)
 │   ├── pdf_generator.py    # Kurban-Listen PDF-Generierung + Zähler
 │   ├── storage.py          # Aufräumen & Speicherplatz
 │   └── errors.py           # Fehlermeldungen für Nutzer
