@@ -166,10 +166,16 @@ ls -la /opt/qurbanflow/Spender/
 > Außerdem ist Port 8081 nicht mehr nach außen offen – der Bot braucht ihn nicht.
 > Neu ist der Ordner `./data` (laufende Gespräche) – er wird automatisch angelegt.
 
-> **Ab der Version ohne root:** Der Bot läuft im Container als Benutzer
-> `qurbanflow` (UID 1000) statt als root. Beim ersten Start stellt das Startskript
-> die Rechte von `./Spender`, `./PDFs` und `./data` einmalig um – im Log steht dann
-> `Rechte anpassen: …`. Bei sehr vielen Dateien kann dieser erste Start etwas dauern.
+> **Ab der Version ohne root:** Der Bot läuft im Container nicht mehr als root,
+> sondern mit derselben Benutzer-ID wie der Telegram-API-Server (beim Image
+> `aiogram/telegram-bot-api` ist das 101). Nur so darf er die empfangenen Dateien
+> aus dessen Ordner lesen. Im Log steht beim Start `Bot läuft als Benutzer-ID 101`.
+> Beim ersten Start stellt das Startskript die Rechte von `./Spender`, `./PDFs` und
+> `./data` einmalig um – im Log steht dann `Rechte anpassen: …`. Bei sehr vielen
+> Dateien kann dieser erste Start etwas dauern.
+>
+> Wer vorher `RUN_AS_ROOT=true` in die `.env` geschrieben hat: diese Zeile nach
+> dem Update wieder entfernen.
 >
 > Danach **einmal ein Video und eine PDF-Liste über den Bot erstellen**.
 > Falls dabei „Permission denied“ im Log steht (`docker compose logs qurbanflow`):
@@ -207,10 +213,19 @@ docker compose ps
 docker compose exec qurbanflow ls -la /var/lib/telegram-bot-api/
 ```
 
-### „Permission denied“ im Log
-Der Bot läuft als Benutzer `qurbanflow` (UID 1000). Rechte prüfen:
+### „Download fehlgeschlagen … Not Found“ im Log
+Der Bot kann die Dateien des Telegram-API-Servers nicht lesen. Er sollte mit
+dessen Benutzer-ID laufen – das steht beim Start im Log:
 ```bash
-ls -ln Spender PDFs data | head      # Besitzer sollte 1000 sein
+docker compose logs qurbanflow | grep "Benutzer-ID"
+docker compose exec telegram-bot-api stat -c %u /var/lib/telegram-bot-api   # muss gleich sein
+```
+
+### „Permission denied“ im Log
+Der Bot läuft mit der Benutzer-ID des Telegram-API-Servers (meist 101,
+ohne lokalen API-Server 1000). Rechte prüfen:
+```bash
+ls -ln Spender PDFs data | head      # Besitzer sollte dieselbe ID sein
 docker compose restart qurbanflow    # Startskript stellt die Rechte erneut um
 ```
 Notlösung: `RUN_AS_ROOT=true` in der `.env`, dann `docker compose up -d`.

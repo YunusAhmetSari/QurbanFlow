@@ -14,7 +14,8 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends ffmpeg && \
     rm -rf /var/lib/apt/lists/*
 
-# Eigener Benutzer: der Bot läuft nicht als root
+# Eigener Benutzer: der Bot läuft nicht als root. UID 1000 gilt nur ohne lokalen
+# API-Server – sonst übernimmt das Startskript dessen Benutzer-ID (meist 101)
 RUN groupadd --gid 1000 qurbanflow && \
     useradd --uid 1000 --gid qurbanflow --no-create-home --shell /usr/sbin/nologin qurbanflow
 
@@ -42,6 +43,6 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1
 
 # Das Startskript passt einmalig die Rechte der Volumes an und startet den Bot
-# dann als Benutzer "qurbanflow" (siehe docker-entrypoint.sh)
+# dann ohne root-Rechte (siehe docker-entrypoint.sh)
 ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["python", "-m", "bot.telegram_bot"]
