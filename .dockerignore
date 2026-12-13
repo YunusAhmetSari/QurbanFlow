@@ -8,3 +8,7 @@ Spender/
 Dockerfile
 docker-compose.yml
 *.md
+telegram-data/
+PDFs/
+tests/
+data/

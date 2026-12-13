@@ -27,10 +27,12 @@ venv/
 # Vorlagen/*.wav
 Spender/
 PDFs/
+data/
 
 # OS
 Thumbs.db
 .DS_Store
 
-# Testing
-test_pdf.py
+
+# Daten des lokalen Bot-API-Servers (docker-compose.local.yml)
+telegram-data/

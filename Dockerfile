@@ -16,7 +16,7 @@ WORKDIR /app
 
 # Dependencies zuerst (Docker-Caching)
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-install-project
+RUN uv sync --frozen --no-install-project --no-dev
 
 # Projektdateien kopieren
 COPY config.py .
@@ -24,8 +24,8 @@ COPY bot/ bot/
 COPY core/ core/
 COPY Vorlagen/ Vorlagen/
 
-# Spender-Verzeichnis erstellen (wird als Volume gemountet)
-RUN mkdir -p /app/Spender
+# Spender-, PDF- und Daten-Verzeichnis erstellen (werden als Volumes gemountet)
+RUN mkdir -p /app/Spender /app/PDFs /app/data
 
 # Virtual Environment in PATH aufnehmen
 ENV PATH="/app/.venv/bin:$PATH"

@@ -153,6 +153,19 @@ ls -la /opt/qurbanflow/Spender/
 
 ## 7. Updates deployen
 
+> **Einmalig beim Update auf die Version mit `./PDFs`-Volume:**
+> Vorher lagen PDFs, Zähler, Statistik und Verlauf nur *im Container*.
+> Sichere sie **vor** `git pull` / Rebuild, sonst sind sie weg:
+>
+> ```bash
+> cd /opt/qurbanflow
+> docker compose cp qurbanflow:/app/PDFs/. ./PDFs/
+> ls ./PDFs   # kurban_counter.json, kurban_stats.json, kurban_history.json, *.pdf
+> ```
+>
+> Außerdem ist Port 8081 nicht mehr nach außen offen – der Bot braucht ihn nicht.
+> Neu ist der Ordner `./data` (laufende Gespräche) – er wird automatisch angelegt.
+
 ```bash
 cd /opt/qurbanflow
 
@@ -187,6 +200,8 @@ docker compose exec qurbanflow ls -la /var/lib/telegram-bot-api/
 ### Speicherplatz prüfen
 ```bash
 df -h
-# Der CX22 hat 40 GB – sollte für viele Videos reichen
-# Alte Spender-Ordner können bei Bedarf gelöscht werden
+# Der CX23 hat 40 GB. Rohvideos sind groß – entweder alte Spender-Ordner
+# archivieren oder in der .env RAW_MEDIA_RETENTION_DAYS=30 setzen
+# (löscht Schlachtungs-/Verteilungsvideos nach 30 Tagen, das fertige Video bleibt).
+# Mit ADMIN_USER_ID bekommst du eine Warnung, wenn weniger als DISK_WARN_GB frei sind.
 ```

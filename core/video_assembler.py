@@ -3,23 +3,24 @@ QurbanFlow – Video-Assembly-Pipeline
 
 Baut das fertige Kurban-Video nach festem Schema zusammen:
 
-Videospur: 
-   1. Flyer (Bild → Still-Video)     | Audio: Song A (Start)
-   2. Afrika-Clip (fest)              | Audio: Song A (Mitte)
-   3. [Optional] Opfertier+Flyer (Bild → Still)  | Audio: Song A (Ende)
-   4. Schlachtungsvideo               | Audio: Original
-   5. [Optional] Verteilungsvideo     | Audio: Original
-   6. Danke-Clip (fest)               | Audio: Song B
+Videospur:
+   1. Flyer (1 oder mehr Bilder → je ein Still-Video)   | Audio: Song A
+   2. Afrika-Clip (fest)                                | Audio: Song A
+   3. [Optional] Opfertier+Flyer (0 oder mehr Bilder)   | Audio: Song A
+   4. Schlachtungsvideos (1 oder mehr)                  | Audio: Original
+   5. [Optional] Verteilungsvideos (0 oder mehr)        | Audio: Original
+   6. Danke-Clip (fest)                                 | Audio: Song B
 
 Alle Clips werden auf eine einheitliche Zielauflösung normalisiert
 (Scale + Pad), damit keine schwarzen Ränder entstehen.
-Song A wird auf 10s (ohne Opfertier) oder 15s (mit Opfertier) gekürzt.
-Clip 3 (Opfertier) und Clip 5 (Verteilung) sind optional.
+Song A läuft durchgehend über Teil 1-3 und wird genau auf deren Länge
+gekürzt (oder wiederholt, falls der Song kürzer ist).
+Mehrere Bilder/Videos pro Teil werden in der gesendeten Reihenfolge abgespielt.
 """
 
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import Sequence
 
 
 from moviepy.editor import (
@@ -30,6 +31,9 @@ from moviepy.editor import (
     CompositeVideoClip,
     concatenate_videoclips,
 )
+from moviepy.audio.fx.all import audio_loop
+
+from core.errors import UserFacingError
 
 from config import (
     AFRICA_CLIP,
@@ -109,181 +113,201 @@ def _make_still_clip(image_path: Path, duration: float) -> ImageClip:
     return _normalize_clip(clip)
 
 
-def _preprocess_video(input_path: Path) -> Path:
+def _preprocess_video(input_path: Path, label: str) -> Path:
     """
     Konvertiert Smartphone-Videos (z.B. iPhone 10-bit HEVC) über das System-FFmpeg
     in ein standardisiertes Format (H.264, yuv420p). Behebt MoviePy Lese-Fehler.
+
+    Die Ausgabe ist eine Zwischenkopie (<name>_fixed.mp4), die nach dem Rendern
+    wieder gelöscht wird.
+
+    Raises:
+        UserFacingError: Wenn die Datei leer ist oder FFmpeg sie nicht lesen kann
     """
     import subprocess
-    
+
     if not input_path.exists() or input_path.stat().st_size == 0:
-        raise ValueError(f"Videodatei {input_path.name} ist leer oder fehlt.")
-        
-    output_path = input_path.with_stem(input_path.stem + "_fixed")
-    
+        raise UserFacingError(f"{label} ist leer oder fehlt. Bitte sende es erneut.")
+
+    output_path = input_path.with_name(input_path.stem + "_fixed.mp4")
+
     logger.info(f"Führe Pre-Processing für {input_path.name} durch (Stabilität/H264)...")
+    result = subprocess.run([
+        "ffmpeg", "-y", "-i", str(input_path),
+        "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-preset", "ultrafast",
+        "-crf", "23",
+        str(output_path)
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+    if result.returncode != 0:
+        output_path.unlink(missing_ok=True)
+        ffmpeg_msg = result.stderr.decode("utf-8", errors="replace").strip().splitlines()[-3:]
+        logger.error(f"FFmpeg Pre-Processing fehlgeschlagen für {input_path}: {ffmpeg_msg}")
+        raise UserFacingError(
+            f"{label} konnte nicht gelesen werden – die Datei ist vermutlich beschädigt "
+            f"oder hat ein nicht unterstütztes Format. Bitte sende es erneut "
+            f"(am besten als normales Video, nicht als Datei)."
+        )
+    return output_path
+
+def _load_video_clip(video_path: Path, label: str, clips_to_close: list, temp_files: list):
+    """Lädt ein Video (nach FFmpeg-Pre-Processing) und normalisiert es."""
+    fixed = _preprocess_video(video_path, label)
+    temp_files.append(fixed)
     try:
-        subprocess.run([
-            "ffmpeg", "-y", "-i", str(input_path),
-            "-c:v", "libx264", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-preset", "ultrafast",
-            "-crf", "23",
-            str(output_path)
-        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return output_path
-    except subprocess.CalledProcessError as e:
-        logger.error(f"FFmpeg Pre-Processing fehlgeschlagen für {input_path}: {e}")
-        # Wenn es fehlschlägt, versuchen wir es mit dem Original weiter
-        return input_path
+        raw = VideoFileClip(str(fixed))
+    except Exception as e:
+        logger.error(f"MoviePy kann {fixed} nicht öffnen: {e}")
+        raise UserFacingError(f"{label} konnte nicht geöffnet werden. Bitte sende es erneut.") from e
+    clip = _normalize_clip(raw)
+    clips_to_close.append(raw)
+    clips_to_close.append(clip)
+    return clip
+
 
 def assemble_video(
-    flyer_image: Path,
-    animal_image: Optional[Path],
-    slaughter_video: Path,
-    distribution_video: Optional[Path],
+    flyer_images: Sequence[Path],
+    animal_images: Sequence[Path],
+    slaughter_videos: Sequence[Path],
+    distribution_videos: Sequence[Path],
     output_path: Path,
-) -> Path:
+):
     """
     Baut das komplette Kurban-Video zusammen.
 
     Alle Clips werden auf VIDEO_WIDTH x VIDEO_HEIGHT normalisiert
-    (Scale + Pad mit schwarzem Hintergrund).
+    (Scale + Pad mit schwarzem Hintergrund). Mehrere Dateien pro Teil
+    werden in der übergebenen Reihenfolge hintereinander gesetzt.
 
     Args:
-        flyer_image: Pfad zum Flyer-Bild
-        animal_image: Pfad zum Opfertier+Flyer-Bild (Optional, None = skip)
-        slaughter_video: Pfad zum Schlachtungsvideo
-        distribution_video: Pfad zum Verteilungsvideo (Optional, None = skip)
+        flyer_images: Flyer-Bilder (mindestens 1)
+        animal_images: Opfertier+Flyer-Bilder (leer = Teil übersprungen)
+        slaughter_videos: Schlachtungsvideos (mindestens 1)
+        distribution_videos: Verteilungsvideos (leer = Teil übersprungen)
         output_path: Pfad für das fertige Video
 
     Returns:
-        Pfad zum gerenderten Video
+        Tuple (video_path, thumbnail_path, dauer_sekunden, breite, höhe)
 
     Raises:
-        FileNotFoundError: Wenn Assets oder Medien fehlen
+        UserFacingError: Wenn Pflicht-Medien fehlen oder ein Video unlesbar ist
+        FileNotFoundError: Wenn feste Assets (Vorlagen) fehlen
     """
+    flyer_images = [Path(p) for p in flyer_images]
+    animal_images = [Path(p) for p in animal_images or []]
+    slaughter_videos = [Path(p) for p in slaughter_videos]
+    distribution_videos = [Path(p) for p in distribution_videos or []]
+
+    if not flyer_images:
+        raise UserFacingError("Mindestens ein Flyer-Bild ist erforderlich.")
+    if not slaughter_videos:
+        raise UserFacingError("Mindestens ein Schlachtungsvideo ist erforderlich.")
+
     _validate_assets()
 
     # Eingabedateien prüfen
-    for media in [flyer_image, slaughter_video]:
+    for media in [*flyer_images, *animal_images, *slaughter_videos, *distribution_videos]:
         if not media.exists():
-            raise FileNotFoundError(f"Mediendatei nicht gefunden: {media}")
-
-    if animal_image and not animal_image.exists():
-        raise FileNotFoundError(f"Opfertier-Bild nicht gefunden: {animal_image}")
-
-    if distribution_video and not distribution_video.exists():
-        raise FileNotFoundError(f"Verteilungsvideo nicht gefunden: {distribution_video}")
+            logger.error(f"Mediendatei nicht gefunden: {media}")
+            raise UserFacingError(
+                f"Die Datei {media.name} wurde nicht gefunden. Bitte starte neu mit /start."
+            )
 
     logger.info("=== Video-Assembly gestartet ===")
     logger.info(f"Zielauflösung: {TARGET_W}x{TARGET_H} @ {VIDEO_FPS}fps")
+    logger.info(
+        f"Medien: {len(flyer_images)} Flyer, {len(animal_images)} Opfertier-Bilder, "
+        f"{len(slaughter_videos)} Schlachtungsvideos, {len(distribution_videos)} Verteilungsvideos"
+    )
 
     clips_to_close = []
+    temp_files = []  # Zwischenkopien (*_fixed.mp4), werden am Ende gelöscht
 
     try:
-        # ── Clip 1: Flyer (Still-Bild) ─────────────────────────────────────
-        logger.info(f"Clip 1: Flyer-Bild ({FLYER_STILL_DURATION}s)")
-        clip1 = _make_still_clip(flyer_image, FLYER_STILL_DURATION)
-        clips_to_close.append(clip1)
+        # ── Teil 1: Flyer (Still-Bilder) ────────────────────────────────────
+        flyer_clips = []
+        for i, image in enumerate(flyer_images, start=1):
+            logger.info(f"Teil 1: Flyer {i}/{len(flyer_images)} ({FLYER_STILL_DURATION}s)")
+            clip = _make_still_clip(image, FLYER_STILL_DURATION)
+            clips_to_close.append(clip)
+            flyer_clips.append(clip)
 
-        # ── Clip 2: Afrika-Clip (fest) ──────────────────────────────────────
-        logger.info("Clip 2: Afrika-Clip")
-        clip2_raw = VideoFileClip(str(AFRICA_CLIP)).subclip(0, 5)
-        clip2 = _normalize_clip(clip2_raw)
-        clips_to_close.append(clip2_raw)
-        clips_to_close.append(clip2)
+        # ── Teil 2: Afrika-Clip (fest) ──────────────────────────────────────
+        logger.info("Teil 2: Afrika-Clip")
+        africa_raw = VideoFileClip(str(AFRICA_CLIP))
+        africa_raw_cut = africa_raw.subclip(0, min(5, africa_raw.duration))
+        africa_clip = _normalize_clip(africa_raw_cut)
+        clips_to_close.extend([africa_raw, africa_clip])
 
-        # ── Clip 3: Opfertier+Flyer (Still-Bild, Optional) ──────────────────
-        if animal_image:
-            logger.info(f"Clip 3: Opfertier-Bild ({ANIMAL_STILL_DURATION}s)")
-            clip3 = _make_still_clip(animal_image, ANIMAL_STILL_DURATION)
-            clips_to_close.append(clip3)
-        else:
-            logger.info("Clip 3: Übersprungen (Kein Opfertier-Bild)")
-            clip3 = None
+        # ── Teil 3: Opfertier+Flyer (Still-Bilder, optional) ────────────────
+        animal_clips = []
+        for i, image in enumerate(animal_images, start=1):
+            logger.info(f"Teil 3: Opfertier {i}/{len(animal_images)} ({ANIMAL_STILL_DURATION}s)")
+            clip = _make_still_clip(image, ANIMAL_STILL_DURATION)
+            clips_to_close.append(clip)
+            animal_clips.append(clip)
+        if not animal_clips:
+            logger.info("Teil 3: Übersprungen (Keine Opfertier-Bilder)")
 
-        # ── Clip 4: Schlachtungsvideo ────────────────────────────────────────
-        logger.info("Clip 4: Schlachtungsvideo")
-        slaughter_fixed = _preprocess_video(slaughter_video)
-        clip4_raw = VideoFileClip(str(slaughter_fixed))
-        clip4 = _normalize_clip(clip4_raw)
-        clips_to_close.append(clip4_raw)
-        clips_to_close.append(clip4)
+        # ── Teil 4: Schlachtungsvideos ──────────────────────────────────────
+        slaughter_clips = []
+        for i, video in enumerate(slaughter_videos, start=1):
+            logger.info(f"Teil 4: Schlachtungsvideo {i}/{len(slaughter_videos)}")
+            slaughter_clips.append(
+                _load_video_clip(video, f"Schlachtungsvideo {i}", clips_to_close, temp_files)
+            )
 
-        # ── Clip 5: Verteilungsvideo (Optional) ─────────────────────────────
-        if distribution_video:
-            logger.info("Clip 5: Verteilungsvideo")
-            dist_fixed = _preprocess_video(distribution_video)
-            clip5_raw = VideoFileClip(str(dist_fixed))
-            clip5 = _normalize_clip(clip5_raw)
-            clips_to_close.append(clip5_raw)
-            clips_to_close.append(clip5)
-        else:
-            logger.info("Clip 5: Übersprungen (Kein Verteilungsvideo)")
-            clip5 = None
+        # ── Teil 5: Verteilungsvideos (optional) ────────────────────────────
+        distribution_clips = []
+        for i, video in enumerate(distribution_videos, start=1):
+            logger.info(f"Teil 5: Verteilungsvideo {i}/{len(distribution_videos)}")
+            distribution_clips.append(
+                _load_video_clip(video, f"Verteilungsvideo {i}", clips_to_close, temp_files)
+            )
+        if not distribution_clips:
+            logger.info("Teil 5: Übersprungen (Keine Verteilungsvideos)")
 
-        # ── Clip 6: Danke-Clip (fest) ───────────────────────────────────────
-        logger.info("Clip 6: Danke-Clip")
-        clip6_raw = VideoFileClip(str(THANKS_CLIP))
-        clip6 = _normalize_clip(clip6_raw)
-        clips_to_close.append(clip6_raw)
-        clips_to_close.append(clip6)
+        # ── Teil 6: Danke-Clip (fest) ───────────────────────────────────────
+        logger.info("Teil 6: Danke-Clip")
+        thanks_raw = VideoFileClip(str(THANKS_CLIP))
+        thanks_clip = _normalize_clip(thanks_raw)
+        clips_to_close.extend([thanks_raw, thanks_clip])
 
         # ── Audio-Setup ─────────────────────────────────────────────────────
 
-        # Song A: läuft über Clips 1-2 (ohne Opfertier) oder 1-3 (mit Opfertier)
-        song_a_clips = [clip1, clip2]
-        if clip3:
-            song_a_clips.append(clip3)
-
-        duration_song_a_clips = sum(c.duration for c in song_a_clips)
-        logger.info(f"Song A Dauer: {duration_song_a_clips:.1f}s (Clips 1-{'3' if clip3 else '2'})")
+        # Song A: läuft durchgehend über Flyer, Afrika-Clip und Opfertier-Bilder
+        intro = concatenate_videoclips(
+            flyer_clips + [africa_clip] + animal_clips,
+            method="compose",
+        )
+        clips_to_close.append(intro)
+        logger.info(f"Song A Dauer: {intro.duration:.1f}s")
 
         song_a = AudioFileClip(str(SONG_A))
         clips_to_close.append(song_a)
+        if song_a.duration < intro.duration:
+            # Song zu kurz (viele Bilder) → wiederholen
+            song_a = audio_loop(song_a, duration=intro.duration)
+        else:
+            song_a = song_a.subclip(0, intro.duration)
+        intro = intro.set_audio(song_a)
 
-        # Song A begrenzen: 10s ohne Opfertier (5s Flyer + 5s Afrika),
-        # 15s mit Opfertier (5s Flyer + 5s Afrika + 5s Tier)
-        MAX_SONG_A_DURATION = 15.0 if clip3 else 10.0
-        if song_a.duration > MAX_SONG_A_DURATION:
-            song_a = song_a.subclip(0, MAX_SONG_A_DURATION)
+        # Teil 4 & 5: Original-Audio behalten
 
-        # Song A aufteilen (für jeden Clip)
-        t1 = clip1.duration
-        t2 = clip1.duration + clip2.duration
-
-        song_a_part1 = song_a.subclip(0, t1)
-        song_a_part2 = song_a.subclip(t1, min(t2, song_a.duration))
-
-        # Clips mit Song A Audio versehen
-        clip1 = clip1.set_audio(song_a_part1)
-        clip2 = clip2.set_audio(song_a_part2)
-
-        if clip3:
-            song_a_part3 = song_a.subclip(t2, min(duration_song_a_clips, song_a.duration))
-            clip3 = clip3.set_audio(song_a_part3)
-
-        # Clip 4 & 5: Original-Audio behalten
-
-        # Song B: läuft über Clip 6
+        # Song B: läuft über den Danke-Clip
         song_b = AudioFileClip(str(SONG_B))
         clips_to_close.append(song_b)
 
-        if song_b.duration > clip6.duration:
-            song_b = song_b.subclip(0, clip6.duration)
+        if song_b.duration > thanks_clip.duration:
+            song_b = song_b.subclip(0, thanks_clip.duration)
 
-        clip6 = clip6.set_audio(song_b)
+        thanks_clip = thanks_clip.set_audio(song_b)
 
         # ── Zusammenfügen ───────────────────────────────────────────────────
         logger.info("Videos werden zusammengefügt...")
-        
-        final_clips = [clip1, clip2]
-        if clip3:
-            final_clips.append(clip3)
-        final_clips.append(clip4)
-        if clip5:
-            final_clips.append(clip5)
-        final_clips.append(clip6)
+
+        final_clips = [intro, *slaughter_clips, *distribution_clips, thanks_clip]
 
         final = concatenate_videoclips(
             final_clips,
@@ -336,3 +360,10 @@ def assemble_video(
                 clip.close()
             except Exception:
                 pass
+
+        # Zwischenkopien löschen (sparen viel Speicherplatz)
+        for temp_file in temp_files:
+            try:
+                temp_file.unlink(missing_ok=True)
+            except OSError as e:
+                logger.warning(f"Zwischenkopie konnte nicht gelöscht werden: {temp_file} ({e})")

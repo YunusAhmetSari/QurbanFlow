@@ -17,8 +17,8 @@ services:
     volumes:
       - telegram-bot-api-data:/var/lib/telegram-bot-api
       - ./Spender:/app/Spender
-    ports:
-      - "8081:8081"
+    # Kein "ports:" – der Bot erreicht den API-Server über das interne Docker-Netz.
+    # Ein offener Port 8081 wäre aus dem Internet erreichbar (Docker umgeht ufw).
     restart: unless-stopped
 
   # ── QurbanFlow Bot ───────────────────────────────────────────────────────
@@ -34,6 +34,10 @@ services:
     volumes:
       - telegram-bot-api-data:/var/lib/telegram-bot-api
       - ./Spender:/app/Spender
+      # PDFs + Zähler/Statistik/Verlauf dauerhaft speichern (überleben Rebuilds)
+      - ./PDFs:/app/PDFs
+      # Laufende Gespräche (Bot-Zustand) – überstehen Neustarts und Updates
+      - ./data:/app/data
     depends_on:
       - telegram-bot-api
     restart: unless-stopped

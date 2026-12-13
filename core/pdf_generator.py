@@ -5,13 +5,14 @@ Erstellt PDF-Zertifikate mit bis zu 7 Spendernamen auf der Kurban-Vorlage.
 Jeder Eintrag enthält: Laufende Nummer, Name (UPPERCASE), Kurban-Typ im Badge.
 
 Features:
-- Nummerierung von 1 bis 7 pro PDF
+- Fortlaufende Nummerierung über alle PDFs (Zähler in kurban_counter.json)
 - Statistik-Tracking pro Kurban-Typ
 - Historien-Log aller generierten PDFs
 """
 
 import json
 import logging
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import List, Tuple, Optional
@@ -20,6 +21,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from config import (
     KURBAN_VORLAGE,
+    KURBAN_COUNTER_FILE,
     KURBAN_HISTORY_FILE,
     KURBAN_STATS_FILE,
     KURBAN_TYPES,
@@ -55,6 +57,55 @@ def _get_font(size: int) -> ImageFont.FreeTypeFont:
     return ImageFont.load_default()
 
 
+# ── JSON-Hilfsfunktionen ─────────────────────────────────────────────────────
+
+
+def _read_json(path: Path, default):
+    """Liest eine JSON-Datei; bei fehlender oder kaputter Datei → default."""
+    if not path.exists():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        logger.warning(f"JSON-Datei nicht lesbar, verwende Standardwert: {path}")
+        return default
+
+
+def _write_json(path: Path, data) -> None:
+    """Schreibt JSON sicher: erst in eine Temp-Datei, dann umbenennen (kein halber Inhalt)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+# ── Fortlaufender Zähler ─────────────────────────────────────────────────────
+
+
+def get_last_number() -> int:
+    """Gibt die zuletzt vergebene Listennummer zurück (0, wenn noch keine)."""
+    data = _read_json(KURBAN_COUNTER_FILE, {})
+    try:
+        return max(0, int(data.get("counter", 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def get_next_number() -> int:
+    """Nächste freie Nummer für 'auto'."""
+    return get_last_number() + 1
+
+
+def save_last_number(end_number: int) -> None:
+    """
+    Merkt sich die höchste vergebene Nummer.
+    Wird nie zurückgesetzt: Eine manuell kleinere Startnummer ändert den Zähler nicht.
+    """
+    last = max(get_last_number(), end_number)
+    _write_json(KURBAN_COUNTER_FILE, {"counter": last, "updated_at": datetime.now().isoformat()})
+    logger.info(f"Zähler gespeichert: {last}")
+
+
 # ── Statistik-Tracking ───────────────────────────────────────────────────────
 
 
@@ -68,12 +119,7 @@ def update_statistics(entries: List[Tuple[str, str]]) -> dict:
     Returns:
         Aktualisierte Statistik als Dict
     """
-    stats = {}
-    if KURBAN_STATS_FILE.exists():
-        try:
-            stats = json.loads(KURBAN_STATS_FILE.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            stats = {}
+    stats = _read_json(KURBAN_STATS_FILE, {})
 
     # Grundstruktur sicher stellen
     if "total_pdfs" not in stats:
@@ -90,20 +136,14 @@ def update_statistics(entries: List[Tuple[str, str]]) -> dict:
     for _, kurban_type in entries:
         stats["per_type"][kurban_type] = stats["per_type"].get(kurban_type, 0) + 1
 
-    KURBAN_STATS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    KURBAN_STATS_FILE.write_text(json.dumps(stats, indent=2, ensure_ascii=False), encoding="utf-8")
+    _write_json(KURBAN_STATS_FILE, stats)
     logger.info(f"Statistik aktualisiert: {stats['total_pdfs']} PDFs, {stats['total_entries']} Einträge")
     return stats
 
 
 def get_statistics() -> dict:
     """Liest die aktuelle Statistik."""
-    if not KURBAN_STATS_FILE.exists():
-        return {"total_pdfs": 0, "total_entries": 0, "per_type": {}}
-    try:
-        return json.loads(KURBAN_STATS_FILE.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return {"total_pdfs": 0, "total_entries": 0, "per_type": {}}
+    return _read_json(KURBAN_STATS_FILE, {"total_pdfs": 0, "total_entries": 0, "per_type": {}})
 
 
 # ── Historien-Log ────────────────────────────────────────────────────────────
@@ -111,6 +151,7 @@ def get_statistics() -> dict:
 def log_history(
     entries: List[Tuple[str, str]],
     pdf_filename: str,
+    start_number: int = 1,
 ) -> None:
     """
     Protokolliert eine PDF-Generierung im Historien-Log.
@@ -118,14 +159,11 @@ def log_history(
     Args:
         entries: Liste von (name, kurban_type) Tupeln
         pdf_filename: Name der PDF-Datei
+        start_number: Nummer des ersten Eintrags
     """
-    history = []
-    start_number = 1
-    if KURBAN_HISTORY_FILE.exists():
-        try:
-            history = json.loads(KURBAN_HISTORY_FILE.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            history = []
+    history = _read_json(KURBAN_HISTORY_FILE, [])
+    if not isinstance(history, list):
+        history = []
 
     record = {
         "timestamp": datetime.now().isoformat(),
@@ -139,10 +177,7 @@ def log_history(
     }
     history.append(record)
 
-    KURBAN_HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
-    KURBAN_HISTORY_FILE.write_text(
-        json.dumps(history, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+    _write_json(KURBAN_HISTORY_FILE, history)
     logger.info(f"Historien-Eintrag gespeichert: {pdf_filename}")
 
 
@@ -273,6 +308,7 @@ def _draw_name_entry(
 def generate_kurban_pdf(
     entries: List[Tuple[str, str]],
     output_path: Optional[Path] = None,
+    start_number: int = 1,
 ) -> Path:
     """
     Generiert ein Kurban-Listen-PDF basierend auf der Vorlage.
@@ -280,6 +316,7 @@ def generate_kurban_pdf(
     Args:
         entries: Liste von (name, kurban_type) Tupeln (max 7)
         output_path: Pfad für die PDF-Datei (optional, wird automatisch generiert)
+        start_number: Nummer des ersten Eintrags (fortlaufend über alle Listen)
 
     Returns:
         Pfad zur generierten PDF-Datei
@@ -305,8 +342,11 @@ def generate_kurban_pdf(
                 f"Erlaubt: {', '.join(KURBAN_TYPES)}"
             )
 
-    start_number = 1
-    logger.info(f"PDF-Generierung gestartet: {len(entries)} Einträge")
+    if start_number < 1:
+        raise ValueError("Die Startnummer muss mindestens 1 sein.")
+
+    end_number = start_number + len(entries) - 1
+    logger.info(f"PDF-Generierung gestartet: {len(entries)} Einträge (Nr. {start_number}–{end_number})")
 
     # ── Bild laden ───────────────────────────────────────────────────────
     img = Image.open(str(KURBAN_VORLAGE)).convert("RGB")
@@ -438,7 +478,7 @@ def generate_kurban_pdf(
     if output_path is None:
         PDFS_DIR.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        output_path = PDFS_DIR / f"Kurban_Liste_{timestamp}.pdf"
+        output_path = PDFS_DIR / f"Kurban_Liste_{start_number:03d}-{end_number:03d}_{timestamp}.pdf"
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -448,7 +488,7 @@ def generate_kurban_pdf(
 
     # ── Statistik und History aktualisieren ──────────────────────
     update_statistics(entries)
-    log_history(entries, output_path.name)
+    log_history(entries, output_path.name, start_number)
 
     return output_path
 
@@ -465,6 +505,10 @@ def get_stats_text() -> str:
         f"📄 PDFs erstellt: {stats['total_pdfs']}",
         f"👥 Einträge gesamt: {stats['total_entries']}",
     ]
+
+    last_number = get_last_number()
+    if last_number:
+        lines.append(f"🔢 Letzte vergebene Nummer: {last_number}")
 
     if stats.get("per_type"):
         lines.append("\n📋 *Pro Kurban-Typ:*")
