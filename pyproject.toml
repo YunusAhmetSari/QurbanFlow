@@ -4,8 +4,7 @@ version = "0.1.0"
 description = "Automatische Kurban-Video- & PDF-Produktion"
 requires-python = ">=3.11"
 dependencies = [
-    "moviepy<2.0.0",
-    "pillow<10.0.0",
+    "pillow>=11",
     "pydub>=0.25.1",
     "python-dotenv>=1.2.2",
     "python-telegram-bot[job-queue]>=20.0",
@@ -18,8 +17,8 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# Der langsame Render-Test (echtes Video, ~1 Minute) läuft nur mit: pytest -m slow
+# Die echten Render-Tests (FFmpeg, ~10 Sekunden) laufen nur mit: pytest -m slow
 addopts = "-m 'not slow' -p no:anyio"
 markers = [
-    "slow: echter Video-Render-Test mit FFmpeg (dauert ca. 1 Minute)",
+    "slow: echter Video-Render-Test mit FFmpeg",
 ]

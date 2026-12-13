@@ -563,7 +563,7 @@ async def confirm_assembly(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     async with _render_lock:
         await update.message.reply_text(
             "⏳ *Video wird erstellt...*\n\n"
-            "Das kann einige Minuten dauern. Ich melde mich, wenn es fertig ist! 🎬",
+            "Das dauert meist weniger als eine Minute. Ich melde mich, wenn es fertig ist! 🎬",
             parse_mode="Markdown",
             reply_markup=ReplyKeyboardRemove(),
         )

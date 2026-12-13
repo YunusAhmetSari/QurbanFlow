@@ -2,7 +2,7 @@
 QurbanFlow – Speicherplatz & Aufräumen
 
 - Alte Temp-Dateien (abgebrochene Uploads) löschen
-- Übrig gebliebene Zwischenkopien (*_fixed.*) löschen
+- Übrig gebliebene Render-Reste (.render_*/ und alte *_fixed.*) löschen
 - Optional: Rohvideos (Schlachtung/Verteilung) nach X Tagen löschen
 - Freien Speicherplatz prüfen
 """
@@ -59,7 +59,8 @@ def cleanup_storage(
     Räumt den Spender-Ordner auf.
 
     1. Dateien in _temp/, die älter als 24 Stunden sind
-    2. Zwischenkopien *_fixed.* älter als 24 Stunden (Reste abgebrochener Renderings)
+    2. Render-Reste älter als 24 Stunden: Arbeitsordner .render_*/ und alte
+       Zwischenkopien *_fixed.* (z.B. wenn der Bot beim Rendern abgestürzt ist)
     3. Nur wenn retention_days > 0: Rohvideos (slaughter*/distribution*) älter als
        retention_days – aber nur in Ordnern, in denen das fertige Video existiert.
        Bilder, fertiges Video und Thumbnail bleiben immer erhalten.
@@ -80,6 +81,16 @@ def cleanup_storage(
     for path in donors_dir.rglob("*_fixed.*"):
         if path.is_file() and _older_than(path, temp_age, now):
             result.add(path)
+
+    for work_dir in donors_dir.rglob(".render_*"):
+        if work_dir.is_dir():
+            for path in work_dir.rglob("*"):
+                if path.is_file() and _older_than(path, temp_age, now):
+                    result.add(path)
+            try:
+                work_dir.rmdir()  # nur wenn jetzt leer
+            except OSError:
+                pass
 
     if retention_days > 0:
         raw_age = retention_days * 86400

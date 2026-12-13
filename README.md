@@ -7,7 +7,7 @@ Ein Telegram-Bot der automatisch Kurban-Videos zusammenschneidet und Kurban-List
 - 🤖 **Telegram-Bot** — Medien direkt an den Bot senden, auch mehrere pro Schritt oder als Album
 - 💾 **Robuste Gespräche** — Angefangene Vorgänge überstehen einen Neustart; nach 30 Minuten ohne Nachricht werden sie beendet
 - 📁 **Intelligente Ordnerstruktur** — Automatischer Zähler pro Spender (z.B. Max Mustermann 1, Max Mustermann 2)
-- 🎬 **Automatischer Videoschnitt** — Clips werden nach festem Schema zusammengebaut
+- 🎬 **Automatischer Videoschnitt** — Clips werden nach festem Schema direkt mit FFmpeg zusammengebaut (ein 2,5-Minuten-Video in ca. 15 Sekunden)
 - 📄 **Kurban-Listen als PDF** — Bis zu 7 Spendernamen pro Seite mit fortlaufender Nummerierung über alle Listen
 - 📊 **Statistik-Tracking** — Übersicht über erstellte PDFs und Kurban-Typen
 - 📤 **Direkter Versand** — Fertiges Video/PDF wird automatisch zurück an Telegram gesendet
@@ -168,7 +168,7 @@ QurbanFlow/
 │   └── common.py           # States, Limits, Zugriff, Fehler-Codes, /cancel, /help
 ├── core/                   # Kernlogik
 │   ├── donor_manager.py    # Spenderverwaltung
-│   ├── video_assembler.py  # Video-Assembly
+│   ├── video_assembler.py  # Video-Assembly (FFmpeg)
 │   ├── audio_processor.py  # Audio-Verarbeitung (derzeit ungenutzt)
 │   ├── pdf_generator.py    # Kurban-Listen PDF-Generierung + Zähler
 │   ├── storage.py          # Aufräumen & Speicherplatz
@@ -186,7 +186,7 @@ QurbanFlow/
 
 ```bash
 uv run pytest            # schnelle Tests (wenige Sekunden)
-uv run pytest -m slow    # zusätzlich echter Render-Test mit FFmpeg (~1,5 Minuten)
+uv run pytest -m slow    # zusätzlich echte Render-Tests mit FFmpeg (~10 Sekunden)
 ```
 
 Die Tests arbeiten ausschließlich in temporären Ordnern – echte Daten in `PDFs/`

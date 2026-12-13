@@ -22,6 +22,7 @@ def test_cleanup_without_retention_keeps_raw_videos(isolated_paths):
     temp_old = make(d, "_temp/42/flyer_1.jpg")
     temp_new = make(d, "_temp/42/flyer_2.jpg", age=time.time())
     fixed = make(d, "Ali 1/slaughter_1_fixed.mp4")
+    render_rest = make(d, "Ali 1/.render_Ali_1/10_slaughter_01.mp4")
     raw = make(d, "Ali 1/slaughter_1.mp4")
     make(d, "Ali 1/Ali_1.mp4")
 
@@ -29,8 +30,9 @@ def test_cleanup_without_retention_keeps_raw_videos(isolated_paths):
 
     assert not temp_old.exists() and temp_new.exists()
     assert not fixed.exists()
+    assert not render_rest.parent.exists(), "abgebrochener Render-Ordner wird entfernt"
     assert raw.exists()
-    assert len(result.deleted) == 2 and result.freed_bytes == 2000
+    assert len(result.deleted) == 3 and result.freed_bytes == 3000
 
 
 def test_cleanup_with_retention_deletes_only_old_raw_videos(isolated_paths):
